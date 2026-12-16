@@ -608,9 +608,9 @@ def main() -> None:
     replace_once(
         trainers_gfx,
         "#define TRAINER_FRONT_PIC(picFile, paletteFile, ...)",
-        "// Daily Steven: la espalda de HORTE reutiliza el retrato frontal de Spenser (igual que en Daily Gold).\n"
-        'const u8 gTrainerBackPic_DailyMaxHorte[] = INCGFX_U8("graphics/trainers/front_pics/palace_maven_spenser.png", ".4bpp");\n'
-        'const u16 gTrainerBackPicPalette_DailyMaxHorte[] = INCGFX_U16("graphics/trainers/front_pics/palace_maven_spenser.png", ".gbapal");\n\n'
+        "// Daily Steven: HORTE tiene imagen de espaldas propia (overlay/graphics/trainers/back_pics/horte.png).\n"
+        'const u8 gTrainerBackPic_DailyMaxHorte[] = INCGFX_U8("graphics/trainers/back_pics/horte.png", ".4bpp");\n'
+        'const u16 gTrainerBackPicPalette_DailyMaxHorte[] = INCGFX_U16("graphics/trainers/back_pics/horte.png", ".gbapal");\n\n'
         "#define TRAINER_FRONT_PIC(picFile, paletteFile, ...)",
         "horte back pic data",
     )
@@ -624,7 +624,7 @@ def main() -> None:
         """    [TRAINER_PIC_RED] = // Daily Steven: este es HORTE (Spenser), no RED
     {
         .frontPic = TRAINER_FRONT_PIC(gTrainerFrontPic_PalaceMavenSpenser, gTrainerPalette_PalaceMavenSpenser),
-        .backPic = TRAINER_BACK_PIC(5, gTrainerBackPic_DailyMaxHorte, gTrainerBackPicPalette_DailyMaxHorte, sBackAnims_None),
+        .backPic = TRAINER_BACK_PIC(5, gTrainerBackPic_DailyMaxHorte, gTrainerBackPicPalette_DailyMaxHorte, sBackAnims_Kanto),
     },""",
         "horte pics",
     )
