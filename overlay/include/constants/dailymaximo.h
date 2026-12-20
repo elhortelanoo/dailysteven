@@ -14,6 +14,13 @@ enum {
     DAILYMAX_RESULT_LOST,
 };
 
+// Modo de la room, en gDailyMaxRomConfig.padding[0] (lo escribe el cliente). Cualquier valor distinto de 1 = daily.
+// La ROM devuelve el modo que ha usado en el bloque de estado (DAILYMAX-STATUS1), offset 22.
+#define DAILYMAX_MODE_DAILY   0
+#define DAILYMAX_MODE_LLORON  1
+// Sal con la que se deriva la semilla de equipo del modo llorón: MixSeed(semillaDelDia ^ sal).
+#define DAILYMAX_LLORON_SEED_SALT 0x4C4C4F52u
+
 // Reserved seed bit for optional challenge status (off in v1; see docs/status-al-entrar.md).
 #define DAILYMAX_SEED_STATUS_BIT 0x100
 
