@@ -220,10 +220,84 @@ static void SetupVersusTagRun(void)
     sDailyMaxActive = TRUE;
 }
 
+#if DAILYMAX_DEBUG
+// ---------------------------------------------------------------------------
+// Lote de equipos (SOLO ROM de pruebas, nada de esto se compila en la ROM normal).
+// Con gDailyMaxRomConfig.padding[1] == DAILYMAX_BATCH_MAGIC la ROM no sigue con la partida: genera `wins` equipos con las
+// semillas MixSeed(seed + i), en el modo de padding[0] y con el MISMO DailyMax_GenerateTeam que usa la partida, y se queda
+// parada con gDailyMaxBatch.done = 1 para que tests/teams lea la RAM por GDB. Así se comprueban miles de semillas
+// sin arrancar el emulador una vez por semilla.
+#define DAILYMAX_BATCH_MAX    50
+#define DAILYMAX_BATCH_MAGIC  0xB7
+#define DAILYMAX_BATCH_SPECIES 387   // SPECIES_NONE + las 386 de 1.ª-3.ª gen
+
+extern u16 gDailyMaxTeamDump[PARTY_SIZE][34];
+
+struct DailyMaxBatch
+{
+    u32 done;
+    u32 count;
+    u32 mode;
+    u32 seeds[DAILYMAX_BATCH_MAX];
+    u32 rngEnd[DAILYMAX_BATCH_MAX];     // estado final del RNG de equipo: mismo valor = mismo número de tiradas
+    u32 partner[DAILYMAX_BATCH_MAX];    // DailyMax_GetPartnerCharacter() con esa semilla del día
+    u8 moveType[MOVES_COUNT_GEN3];      // tipo y potencia de cada movimiento tal como los ve la ROM
+    u8 movePower[MOVES_COUNT_GEN3];
+    u8 speciesTypes[DAILYMAX_BATCH_SPECIES][2];
+    u16 teams[DAILYMAX_BATCH_MAX][PARTY_SIZE][34];
+};
+
+EWRAM_DATA struct DailyMaxBatch gDailyMaxBatch = {0};
+
+static void RunTeamBatch(void)
+{
+    u32 start = GetInjectedSeed();
+    u32 count = *(const vu16 *)&gDailyMaxRomConfig.wins;
+    u8 mode = GetMode();
+    u32 i, rng, seed;
+
+    if (count > DAILYMAX_BATCH_MAX)
+        count = DAILYMAX_BATCH_MAX;
+    for (i = 0; i < MOVES_COUNT_GEN3; i++)
+    {
+        gDailyMaxBatch.moveType[i] = GetMoveType(i);
+        gDailyMaxBatch.movePower[i] = GetMovePower(i);
+    }
+    for (i = 0; i < DAILYMAX_BATCH_SPECIES; i++)
+    {
+        gDailyMaxBatch.speciesTypes[i][0] = gSpeciesInfo[i].types[0];
+        gDailyMaxBatch.speciesTypes[i][1] = gSpeciesInfo[i].types[1];
+    }
+    for (i = 0; i < count; i++)
+    {
+        seed = DailyMax_MixSeed(start + i);
+        sDaySeed = seed;
+        InitStatus(seed, mode);
+        sTeamSeed = TeamSeedFor(seed, mode);
+        rng = sTeamSeed;
+        DailyMax_GenerateTeam(gParties[B_TRAINER_PLAYER], &rng);
+        gDailyMaxBatch.seeds[i] = seed;
+        gDailyMaxBatch.rngEnd[i] = rng;
+        gDailyMaxBatch.partner[i] = DailyMax_GetPartnerCharacter();
+        memcpy(gDailyMaxBatch.teams[i], gDailyMaxTeamDump, sizeof(gDailyMaxTeamDump));
+    }
+    gDailyMaxBatch.mode = mode;
+    gDailyMaxBatch.count = count;
+    gDailyMaxBatch.done = 1;
+    while (TRUE)
+        ;
+}
+#endif
+
 // Called from HoL_InitNewRun after NewGameInitData zeros the party.
 void DailyMax_RebuildPlayerParty(void)
 {
     u32 rng = sTeamSeed;
+
+#if DAILYMAX_DEBUG
+    if (*(const vu8 *)&gDailyMaxRomConfig.padding[1] == DAILYMAX_BATCH_MAGIC)
+        RunTeamBatch();
+#endif
 
     DailyMax_GenerateTeam(gParties[B_TRAINER_PLAYER], &rng);
     DailyMax_MaybeApplyStatus(gParties[B_TRAINER_PLAYER], sTeamSeed);
