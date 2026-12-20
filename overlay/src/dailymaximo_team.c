@@ -548,7 +548,8 @@ void DailyMax_GenerateTeam(struct Pokemon *party, u32 *rngState)
         ZeroMonData(&party[i]);
 
 #if DAILYMAX_DEBUG
-    if (TryBuildLoseTeam(party, *rngState))
+    // Las semillas de depuración se miran contra la semilla del día, no contra la del equipo.
+    if (TryBuildLoseTeam(party, DailyMax_GetSeed()))
     {
         DumpTeam(party);
         return;

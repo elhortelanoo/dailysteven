@@ -119,6 +119,11 @@ static void CaptureArchiveParty(struct Pokemon *party, u32 seed)
 
 static const u8 sStatusMagic[16] = {'D', 'A', 'I', 'L', 'Y', 'M', 'A', 'X', '-', 'S', 'T', 'A', 'T', 'U', 'S', '1'};
 static EWRAM_DATA struct DailyMaxStatus sStatus = {0};
+// Dos semillas distintas:
+//   sDaySeed  = la del día (la inyectada por el cliente; con arranque desde el título, una al azar). Es la que
+//               usan el compañero (AURA/BLASCO), el estado (InitStatus), las semillas de depuración y todo lo del rival.
+//   sTeamSeed = la del generador del equipo del jugador y SOLO la usa él. En modo daily es igual a sDaySeed.
+static EWRAM_DATA u32 sDaySeed = 0;
 static EWRAM_DATA u32 sTeamSeed = 0;
 static EWRAM_DATA bool32 sDailyMaxActive = FALSE;
 
@@ -128,6 +133,11 @@ static const u8 sText_PlayerName[] = _(DAILYMAX_NAME_PLAYER);
 static u32 GetInjectedSeed(void)
 {
     return *(const vu32 *)&gDailyMaxRomConfig.seed;
+}
+
+static u32 GetDaySeed(void)
+{
+    return sDaySeed;
 }
 
 static bool32 IsDailyGame(void)
@@ -160,10 +170,7 @@ bool32 DailyMax_IsDailyMode(void)
 
 u8 DailyMax_GetPartnerCharacter(void)
 {
-    u32 seed = GetInjectedSeed();
-    if (seed == 0)
-        seed = sTeamSeed;
-    return DailyMax_SeedSelectsBlasco(seed) ? HOL_CHAR_WALLY : HOL_CHAR_MAY;
+    return DailyMax_SeedSelectsBlasco(GetDaySeed()) ? HOL_CHAR_WALLY : HOL_CHAR_MAY;
 }
 
 const u8 *DailyMax_GetStevenIconicSlots(void)
@@ -219,7 +226,8 @@ void CB2_DailyMax_StartFromCopyright(void)
     u32 seed = GetInjectedSeed();
 
     SeedRng(seed);
-    sTeamSeed = seed;
+    sDaySeed = seed;
+    sTeamSeed = sDaySeed;
     InitStatus(seed);
     if (IsDailyGame())
         gSoftResetDisabled = TRUE;
@@ -236,7 +244,8 @@ void CB2_DailyMax_StartFromCopyright(void)
 
 void CB2_DailyMax_StartFromTitle(void)
 {
-    sTeamSeed = Random32();
+    sDaySeed = Random32();
+    sTeamSeed = sDaySeed;
     InitStatus(0);
     Sav2_ClearSetDefault();
     PreparePartyAndStart();
