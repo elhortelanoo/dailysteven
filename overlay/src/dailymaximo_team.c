@@ -25,6 +25,14 @@
 //   - Un objeto al azar entre sBattleItems y los potenciadores de tipo de los tipos con los que ataca.
 // Usa su propio RNG (ISO_RANDOMIZE1), separado del Random() del juego: el equipo solo depende de la semilla.
 //
+// MODO LLORÓN (DailyMax_GetMode() == DAILYMAX_MODE_LLORON): el mismo generador, pero con un equipo más fácil.
+// Solo se activa con ese modo; el daily consume el RNG de equipo exactamente igual que siempre.
+//   - Suelo de estadísticas base 2800 (daily: 2700). Mismo 1/8 de legendario y mismos 1000 intentos.
+//   - Categoría buena de cada especie: Ataque base contra At. Esp. base (diferencia <= 10 = mixta).
+//   - Personalidad: se repite la tirada (hasta 50) hasta que la naturaleza no baje la estadística de la categoría buena.
+//   - Movimientos: DOS ataques de la categoría buena (uno con STAB si hay), el resto libres. Los de potencia 1 no cuentan.
+//   - IV a 31. EV como siempre. Objetos: Cinta Elegida, Baya Lichi y Baya Yapati solo si encajan con la categoría buena.
+
 // Diferencias inevitables con Daily Red (vienen del motor, no de las reglas):
 //   - Los datos de aprendizaje son los de POKÉMON ESMERALDA (los rivales y el juego se basan en Esmeralda): la
 //     compatibilidad con MT/MO y los movimientos por nivel de pret/pokeemerald (include/dailymax_emerald.h, generado por
@@ -41,6 +49,9 @@
 #define MAX_MON_ATTEMPTS     10
 #define MAX_TEAM_ATTEMPTS    1000
 #define MIN_TEAM_BASE_STAT_TOTAL 2700
+#define MIN_TEAM_BASE_STAT_TOTAL_LLORON 2800
+#define LLORON_MAX_NATURE_ROLLS 50
+#define LLORON_MIXED_STAT_GAP 10
 #define LEGENDARY_TEAM_ODDS  8
 #define SPECIES_GEN3_END     SPECIES_DEOXYS
 
@@ -136,6 +147,11 @@ static u32 TeamRandom32(u32 *rng)
     return lo | ((u32)TeamRandom(rng) << 16);
 }
 
+static bool32 IsLloron(void)
+{
+    return DailyMax_GetMode() == DAILYMAX_MODE_LLORON;
+}
+
 // Qué especies pueden salir en el equipo del jugador.
 static bool32 IsEligibleSpecies(u16 species)
 {
@@ -206,6 +222,7 @@ static void PickTeamSpecies(u16 *species, u32 *rng)
     s32 attempt;
     u8 i, first = 0, slot;
     u16 temp;
+    u32 minTotal = IsLloron() ? MIN_TEAM_BASE_STAT_TOTAL_LLORON : MIN_TEAM_BASE_STAT_TOTAL;
 
     if (TeamRandom(rng) % LEGENDARY_TEAM_ODDS == 0)
         species[first++] = sLegendaries[TeamRandom(rng) % ARRAY_COUNT(sLegendaries)];
@@ -219,7 +236,7 @@ static void PickTeamSpecies(u16 *species, u32 *rng)
                 species[i] = PickSpecies(rng, species, i);
             total += GetBaseStatTotal(species[i]);
         }
-        if (total >= MIN_TEAM_BASE_STAT_TOTAL)
+        if (total >= minTotal)
             break;
         if (total > bestTotal)
         {
@@ -327,6 +344,216 @@ static void AssignRandomMoves(struct Pokemon *mon, u32 *rng)
         SetMonMoveSlot(mon, i < numMoves ? moves[i] : MOVE_NONE, i);
 }
 
+// ---- Modo llorón ----
+
+enum { GOOD_PHYSICAL, GOOD_SPECIAL, GOOD_MIXED };
+enum { PICK_ANY, PICK_GOOD_STAB, PICK_GOOD, PICK_OTHER_STAB, PICK_DAMAGING };
+
+// Categoría buena de la especie: la de su mejor estadística de ataque. Con una diferencia de 10 o menos vale cualquiera.
+static u8 GetGoodCategory(u16 species)
+{
+    const struct SpeciesInfo *info = &gSpeciesInfo[species];
+    s32 diff = (s32)info->baseAttack - (s32)info->baseSpAttack;
+
+    if (diff >= -LLORON_MIXED_STAT_GAP && diff <= LLORON_MIXED_STAT_GAP)
+        return GOOD_MIXED;
+    return diff > 0 ? GOOD_PHYSICAL : GOOD_SPECIAL;
+}
+
+// ¿La naturaleza de esta personalidad BAJA la estadística? (las neutras no bajan nada)
+static bool32 NatureLowersStat(u32 personality, u8 stat)
+{
+    u8 nature = GetNatureFromPersonality(personality);
+
+    return gNaturesInfo[nature].statDown == stat && gNaturesInfo[nature].statUp != stat;
+}
+
+static bool32 IsNatureCompatible(u32 personality, u8 good)
+{
+    if (good != GOOD_SPECIAL && NatureLowersStat(personality, STAT_ATK))
+        return FALSE;
+    if (good != GOOD_PHYSICAL && NatureLowersStat(personality, STAT_SPATK))
+        return FALSE;
+    return TRUE;
+}
+
+// Repite la tirada de personalidad hasta que la naturaleza sea compatible (tope LLORON_MAX_NATURE_ROLLS; si se agota,
+// se queda la última). Siempre gasta el mismo número de tiradas del RNG de equipo para la misma semilla.
+static u32 RollCompatiblePersonality(u32 *rng, u8 good)
+{
+    u32 personality = 0;
+    u8 i;
+
+    for (i = 0; i < LLORON_MAX_NATURE_ROLLS; i++)
+    {
+        personality = TeamRandom32(rng);
+        if (IsNatureCompatible(personality, good))
+            break;
+    }
+    return personality;
+}
+
+static bool32 IsStabMove(u16 species, u16 move)
+{
+    enum Type type = GetMoveType(move);
+
+    return gSpeciesInfo[species].types[0] == type || gSpeciesInfo[species].types[1] == type;
+}
+
+// Ataque que cuenta para la garantía: potencia > 1 (los de daño fijo, Sísmico, Poder Oculto...) no cuentan) y de la
+// categoría buena. En 3.ª gen la categoría la da el TIPO del movimiento.
+static bool32 IsGoodCategoryAttack(u16 move, u8 good)
+{
+    u8 category;
+
+    if (GetMovePower(move) <= 1)
+        return FALSE;
+    if (good == GOOD_MIXED)
+        return TRUE;
+    category = gTypesInfo[GetMoveType(move)].damageCategory;
+    return category == (good == GOOD_PHYSICAL ? DAMAGE_CATEGORY_PHYSICAL : DAMAGE_CATEGORY_SPECIAL);
+}
+
+static bool32 MatchesPick(u8 pick, u16 species, u8 good, u16 move)
+{
+    switch (pick)
+    {
+    case PICK_GOOD_STAB:
+        return IsGoodCategoryAttack(move, good) && IsStabMove(species, move);
+    case PICK_GOOD:
+        return IsGoodCategoryAttack(move, good);
+    case PICK_OTHER_STAB:
+        return GetMovePower(move) > 1 && !IsGoodCategoryAttack(move, good) && IsStabMove(species, move);
+    case PICK_DAMAGING:
+        return IsDamagingMove(move);
+    default:
+        return TRUE;
+    }
+}
+
+// Un movimiento al azar (uniforme) entre los candidatos que cumplen el filtro y no están ya elegidos.
+// MOVE_NONE si no hay ninguno (en ese caso no gasta ninguna tirada).
+static u16 PickLloronMove(const u16 *moves, u8 count, const u16 *chosen, u8 numChosen, u8 pick, u16 species, u8 good, u32 *rng)
+{
+    u8 i, j, matching = 0, target;
+    bool32 taken;
+
+    for (i = 0; i < count; i++)
+    {
+        for (j = 0, taken = FALSE; j < numChosen; j++)
+            taken |= chosen[j] == moves[i];
+        if (!taken && MatchesPick(pick, species, good, moves[i]))
+            matching++;
+    }
+    if (matching == 0)
+        return MOVE_NONE;
+
+    target = TeamRandom(rng) % matching;
+    for (i = 0; i < count; i++)
+    {
+        for (j = 0, taken = FALSE; j < numChosen; j++)
+            taken |= chosen[j] == moves[i];
+        if (!taken && MatchesPick(pick, species, good, moves[i]) && target-- == 0)
+            return moves[i];
+    }
+    return MOVE_NONE;
+}
+
+// Garantía: dos ataques de la categoría buena, uno con STAB si hay alguno. Con un solo ataque de esa categoría se
+// garantiza ese. Sin ninguno: un STAB de la otra categoría; si tampoco, cualquier ataque de daño (la garantía de
+// siempre). Las especies sin ataques (Ditto, Unown...) quedan como en daily. Los huecos restantes son libres.
+static void AssignLloronMoves(struct Pokemon *mon, u32 *rng)
+{
+    u16 species = GetMonData(mon, MON_DATA_SPECIES);
+    u16 moves[MAX_CANDIDATE_MOVES];
+    u16 chosen[MAX_MON_MOVES];
+    u8 count = GetLearnableMoves(species, moves);
+    u8 numMoves = min(count, MAX_MON_MOVES);
+    u8 good = GetGoodCategory(species);
+    u8 n = 0, i, j;
+    u16 move, temp;
+
+    move = PickLloronMove(moves, count, chosen, n, PICK_GOOD_STAB, species, good, rng);
+    if (move != MOVE_NONE)
+    {
+        chosen[n++] = move;
+        move = PickLloronMove(moves, count, chosen, n, PICK_GOOD, species, good, rng);
+        if (move != MOVE_NONE)
+            chosen[n++] = move;
+    }
+    else
+    {
+        move = PickLloronMove(moves, count, chosen, n, PICK_GOOD, species, good, rng);
+        if (move != MOVE_NONE)
+        {
+            chosen[n++] = move;
+            move = PickLloronMove(moves, count, chosen, n, PICK_GOOD, species, good, rng);
+            if (move != MOVE_NONE)
+                chosen[n++] = move;
+        }
+        else
+        {
+            move = PickLloronMove(moves, count, chosen, n, PICK_OTHER_STAB, species, good, rng);
+            if (move == MOVE_NONE)
+                move = PickLloronMove(moves, count, chosen, n, PICK_DAMAGING, species, good, rng);
+            if (move != MOVE_NONE)
+                chosen[n++] = move;
+        }
+    }
+
+    while (n < numMoves)
+    {
+        move = PickLloronMove(moves, count, chosen, n, PICK_ANY, species, good, rng);
+        if (move == MOVE_NONE)
+            break;
+        chosen[n++] = move;
+    }
+
+    // El orden de los huecos no delata cuáles son los garantizados.
+    for (i = 0; i < n; i++)
+    {
+        j = i + TeamRandom(rng) % (n - i);
+        SWAP(chosen[i], chosen[j], temp);
+    }
+
+    for (i = 0; i < MAX_MON_MOVES; i++)
+        SetMonMoveSlot(mon, i < n ? chosen[i] : MOVE_NONE, i);
+}
+
+static u8 CountPhysicalAttacks(struct Pokemon *mon)
+{
+    u8 i, count = 0;
+    u16 move;
+
+    for (i = 0; i < MAX_MON_MOVES; i++)
+    {
+        move = GetMonData(mon, MON_DATA_MOVE1 + i);
+        if (move != MOVE_NONE && GetMovePower(move) > 1
+         && gTypesInfo[GetMoveType(move)].damageCategory == DAMAGE_CATEGORY_PHYSICAL)
+            count++;
+    }
+    return count;
+}
+
+// Objetos que en llorón solo salen si encajan: Cinta Elegida (categoría buena física o mixta y 2 o más ataques
+// físicos), Baya Lichi (física o mixta) y Baya Yapati (especial o mixta). El resto de la lista no cambia.
+static bool32 IsItemAllowedInLloron(struct Pokemon *mon, u16 item)
+{
+    u8 good = GetGoodCategory(GetMonData(mon, MON_DATA_SPECIES));
+
+    switch (item)
+    {
+    case ITEM_CHOICE_BAND:
+        return good != GOOD_SPECIAL && CountPhysicalAttacks(mon) >= 2;
+    case ITEM_LIECHI_BERRY:
+        return good != GOOD_SPECIAL;
+    case ITEM_PETAYA_BERRY:
+        return good != GOOD_PHYSICAL;
+    default:
+        return TRUE;
+    }
+}
+
 static void AssignRandomItem(struct Pokemon *mon, u32 *rng)
 {
     u16 items[ARRAY_COUNT(sBattleItems) + MAX_MON_MOVES];
@@ -335,7 +562,11 @@ static void AssignRandomItem(struct Pokemon *mon, u32 *rng)
     u16 move, item;
 
     for (i = 0; i < ARRAY_COUNT(sBattleItems); i++)
+    {
+        if (IsLloron() && !IsItemAllowedInLloron(mon, sBattleItems[i]))
+            continue;
         items[count++] = sBattleItems[i];
+    }
 
     // Potenciadores solo de los tipos con los que ataca. Los de daño fijo (potencia 1: Sísmico, Poder Oculto...)
     // no se potencian, así que se saltan.
@@ -416,7 +647,9 @@ static void AssignFocusedEVs(struct Pokemon *mon)
 // Nivel 100 con personalidad aleatoria y entrenador = el jugador (así obedece sin medallas).
 static void CreateTeamMon(struct Pokemon *mon, u16 species, u32 *rng)
 {
-    CreateMon(mon, species, MAX_LEVEL, TeamRandom32(rng), OTID_STRUCT_PLAYER_ID);
+    u32 personality = IsLloron() ? RollCompatiblePersonality(rng, GetGoodCategory(species)) : TeamRandom32(rng);
+
+    CreateMon(mon, species, MAX_LEVEL, personality, OTID_STRUCT_PLAYER_ID);
 }
 
 // IV, EV, objeto y estadísticas finales, con los movimientos ya puestos.
@@ -428,7 +661,7 @@ static void FinishTeamMon(struct Pokemon *mon, u32 *rng)
 
     for (i = 0; i < NUM_STATS; i++)
     {
-        iv = MIN_TEAM_IV + TeamRandom(rng) % (MAX_PER_STAT_IVS - MIN_TEAM_IV + 1);
+        iv = IsLloron() ? MAX_PER_STAT_IVS : MIN_TEAM_IV + TeamRandom(rng) % (MAX_PER_STAT_IVS - MIN_TEAM_IV + 1);
         SetMonData(mon, MON_DATA_HP_IV + i, &iv);
     }
     AssignFocusedEVs(mon);
@@ -444,7 +677,10 @@ static void FinishTeamMon(struct Pokemon *mon, u32 *rng)
 static void CreateDailyTeamMon(struct Pokemon *mon, u16 species, u32 *rng)
 {
     CreateTeamMon(mon, species, rng);
-    AssignRandomMoves(mon, rng);
+    if (IsLloron())
+        AssignLloronMoves(mon, rng);
+    else
+        AssignRandomMoves(mon, rng);
     FinishTeamMon(mon, rng);
 }
 
