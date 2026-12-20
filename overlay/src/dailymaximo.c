@@ -40,8 +40,12 @@ struct DailyMaxStatus
     u32 seed;
     u8 phase;
     u8 result;
-    u8 padding[2];
+    u8 mode;       // offset 22: modo usado (DAILYMAX_MODE_*); lo lee el cliente para comprobar que coincide con el pedido
+    u8 padding;
 };
+
+_Static_assert(offsetof(struct DailyMaxStatus, phase) == 20 && offsetof(struct DailyMaxStatus, result) == 21
+               && offsetof(struct DailyMaxStatus, mode) == 22, "Status block layout changed");
 
 // Stable archive records built through the expansion's own Pokémon accessors.
 // The normal Gen 3 decoder cannot read the expansion's bit-packed moves/ability.
@@ -119,6 +123,11 @@ static void CaptureArchiveParty(struct Pokemon *party, u32 seed)
 
 static const u8 sStatusMagic[16] = {'D', 'A', 'I', 'L', 'Y', 'M', 'A', 'X', '-', 'S', 'T', 'A', 'T', 'U', 'S', '1'};
 static EWRAM_DATA struct DailyMaxStatus sStatus = {0};
+// Dos semillas distintas:
+//   sDaySeed  = la del día (la inyectada por el cliente; con arranque desde el título, una al azar). Es la que
+//               usan el compañero (AURA/BLASCO), el estado (InitStatus), las semillas de depuración y todo lo del rival.
+//   sTeamSeed = la del generador del equipo del jugador y SOLO la usa él. En modo daily es igual a sDaySeed.
+static EWRAM_DATA u32 sDaySeed = 0;
 static EWRAM_DATA u32 sTeamSeed = 0;
 static EWRAM_DATA bool32 sDailyMaxActive = FALSE;
 
@@ -130,17 +139,36 @@ static u32 GetInjectedSeed(void)
     return *(const vu32 *)&gDailyMaxRomConfig.seed;
 }
 
+static u32 GetDaySeed(void)
+{
+    return sDaySeed;
+}
+
+// Modo pedido por el cliente en gDailyMaxRomConfig.padding[0] (lectura volátil): 1 = llorón, cualquier otro valor = daily.
+static u8 GetMode(void)
+{
+    return *(const vu8 *)&gDailyMaxRomConfig.padding[0] == DAILYMAX_MODE_LLORON ? DAILYMAX_MODE_LLORON : DAILYMAX_MODE_DAILY;
+}
+
+// Semilla del generador del equipo: daily = la del día; llorón = derivada, para que el equipo cambie pero siga
+// dependiendo solo de la fecha. El rival y el compañero nunca la leen.
+static u32 TeamSeedFor(u32 daySeed, u8 mode)
+{
+    return mode == DAILYMAX_MODE_LLORON ? DailyMax_MixSeed(daySeed ^ DAILYMAX_LLORON_SEED_SALT) : daySeed;
+}
+
 static bool32 IsDailyGame(void)
 {
     return *(const vu8 *)&gDailyMaxRomConfig.daily != 0;
 }
 
-static void InitStatus(u32 seed)
+static void InitStatus(u32 seed, u8 mode)
 {
     memcpy(sStatus.magic, sStatusMagic, sizeof(sStatus.magic));
     sStatus.seed = seed;
     sStatus.phase = DAILYMAX_PHASE_EXPLORING;
     sStatus.result = DAILYMAX_RESULT_NONE;
+    sStatus.mode = mode;
 }
 
 bool32 DailyMax_IsActive(void)
@@ -158,12 +186,14 @@ bool32 DailyMax_IsDailyMode(void)
     return IsDailyGame();
 }
 
+u8 DailyMax_GetMode(void)
+{
+    return sStatus.mode;
+}
+
 u8 DailyMax_GetPartnerCharacter(void)
 {
-    u32 seed = GetInjectedSeed();
-    if (seed == 0)
-        seed = sTeamSeed;
-    return DailyMax_SeedSelectsBlasco(seed) ? HOL_CHAR_WALLY : HOL_CHAR_MAY;
+    return DailyMax_SeedSelectsBlasco(GetDaySeed()) ? HOL_CHAR_WALLY : HOL_CHAR_MAY;
 }
 
 const u8 *DailyMax_GetStevenIconicSlots(void)
@@ -190,10 +220,84 @@ static void SetupVersusTagRun(void)
     sDailyMaxActive = TRUE;
 }
 
+#if DAILYMAX_DEBUG
+// ---------------------------------------------------------------------------
+// Lote de equipos (SOLO ROM de pruebas, nada de esto se compila en la ROM normal).
+// Con gDailyMaxRomConfig.padding[1] == DAILYMAX_BATCH_MAGIC la ROM no sigue con la partida: genera `wins` equipos con las
+// semillas MixSeed(seed + i), en el modo de padding[0] y con el MISMO DailyMax_GenerateTeam que usa la partida, y se queda
+// parada con gDailyMaxBatch.done = 1 para que tests/teams lea la RAM por GDB. Así se comprueban miles de semillas
+// sin arrancar el emulador una vez por semilla.
+#define DAILYMAX_BATCH_MAX    50
+#define DAILYMAX_BATCH_MAGIC  0xB7
+#define DAILYMAX_BATCH_SPECIES 387   // SPECIES_NONE + las 386 de 1.ª-3.ª gen
+
+extern u16 gDailyMaxTeamDump[PARTY_SIZE][34];
+
+struct DailyMaxBatch
+{
+    u32 done;
+    u32 count;
+    u32 mode;
+    u32 seeds[DAILYMAX_BATCH_MAX];
+    u32 rngEnd[DAILYMAX_BATCH_MAX];     // estado final del RNG de equipo: mismo valor = mismo número de tiradas
+    u32 partner[DAILYMAX_BATCH_MAX];    // DailyMax_GetPartnerCharacter() con esa semilla del día
+    u8 moveType[MOVES_COUNT_GEN3];      // tipo y potencia de cada movimiento tal como los ve la ROM
+    u8 movePower[MOVES_COUNT_GEN3];
+    u8 speciesTypes[DAILYMAX_BATCH_SPECIES][2];
+    u16 teams[DAILYMAX_BATCH_MAX][PARTY_SIZE][34];
+};
+
+EWRAM_DATA struct DailyMaxBatch gDailyMaxBatch = {0};
+
+static void RunTeamBatch(void)
+{
+    u32 start = GetInjectedSeed();
+    u32 count = *(const vu16 *)&gDailyMaxRomConfig.wins;
+    u8 mode = GetMode();
+    u32 i, rng, seed;
+
+    if (count > DAILYMAX_BATCH_MAX)
+        count = DAILYMAX_BATCH_MAX;
+    for (i = 0; i < MOVES_COUNT_GEN3; i++)
+    {
+        gDailyMaxBatch.moveType[i] = GetMoveType(i);
+        gDailyMaxBatch.movePower[i] = GetMovePower(i);
+    }
+    for (i = 0; i < DAILYMAX_BATCH_SPECIES; i++)
+    {
+        gDailyMaxBatch.speciesTypes[i][0] = gSpeciesInfo[i].types[0];
+        gDailyMaxBatch.speciesTypes[i][1] = gSpeciesInfo[i].types[1];
+    }
+    for (i = 0; i < count; i++)
+    {
+        seed = DailyMax_MixSeed(start + i);
+        sDaySeed = seed;
+        InitStatus(seed, mode);
+        sTeamSeed = TeamSeedFor(seed, mode);
+        rng = sTeamSeed;
+        DailyMax_GenerateTeam(gParties[B_TRAINER_PLAYER], &rng);
+        gDailyMaxBatch.seeds[i] = seed;
+        gDailyMaxBatch.rngEnd[i] = rng;
+        gDailyMaxBatch.partner[i] = DailyMax_GetPartnerCharacter();
+        memcpy(gDailyMaxBatch.teams[i], gDailyMaxTeamDump, sizeof(gDailyMaxTeamDump));
+    }
+    gDailyMaxBatch.mode = mode;
+    gDailyMaxBatch.count = count;
+    gDailyMaxBatch.done = 1;
+    while (TRUE)
+        ;
+}
+#endif
+
 // Called from HoL_InitNewRun after NewGameInitData zeros the party.
 void DailyMax_RebuildPlayerParty(void)
 {
     u32 rng = sTeamSeed;
+
+#if DAILYMAX_DEBUG
+    if (*(const vu8 *)&gDailyMaxRomConfig.padding[1] == DAILYMAX_BATCH_MAGIC)
+        RunTeamBatch();
+#endif
 
     DailyMax_GenerateTeam(gParties[B_TRAINER_PLAYER], &rng);
     DailyMax_MaybeApplyStatus(gParties[B_TRAINER_PLAYER], sTeamSeed);
@@ -217,10 +321,12 @@ static void PreparePartyAndStart(void)
 void CB2_DailyMax_StartFromCopyright(void)
 {
     u32 seed = GetInjectedSeed();
+    u8 mode = GetMode();
 
     SeedRng(seed);
-    sTeamSeed = seed;
-    InitStatus(seed);
+    sDaySeed = seed;
+    sTeamSeed = TeamSeedFor(sDaySeed, mode);
+    InitStatus(seed, mode);
     if (IsDailyGame())
         gSoftResetDisabled = TRUE;
 
@@ -236,8 +342,9 @@ void CB2_DailyMax_StartFromCopyright(void)
 
 void CB2_DailyMax_StartFromTitle(void)
 {
-    sTeamSeed = Random32();
-    InitStatus(0);
+    sDaySeed = Random32();
+    sTeamSeed = sDaySeed;
+    InitStatus(0, DAILYMAX_MODE_DAILY); // sin semilla inyectada: siempre daily
     Sav2_ClearSetDefault();
     PreparePartyAndStart();
 }
