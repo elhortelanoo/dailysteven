@@ -170,6 +170,7 @@ def main() -> int:
     ap.add_argument("rom")
     ap.add_argument("elf")
     ap.add_argument("--regenerar", action="store_true")
+    ap.add_argument("--modo", choices=["daily", "lloron"], help="solo ese modo (por defecto, los dos)")
     ap.add_argument("--expansion")
     ap.add_argument("--full", action="store_true", help="las 365 fechas (por defecto, la muestra fija de la CI)")
     ap.add_argument("--con-partida", type=int, default=0)
@@ -182,6 +183,8 @@ def main() -> int:
     bad_total = 0
     t0 = time.time()
     for modo, mode in MODES.items():
+        if args.modo and modo != args.modo:
+            continue
         gold = None
         sel = list(range(DAYS))
         if not args.regenerar:
