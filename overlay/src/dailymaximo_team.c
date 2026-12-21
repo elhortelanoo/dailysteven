@@ -57,10 +57,10 @@
 
 #if DAILYMAX_DEBUG
 // Solo en la ROM de pruebas (-Debug): volcado del equipo para comprobarlo desde fuera.
-// Por Pokémon (34 valores de 16 bits): [0] especie, [1-4] movimientos, [5-8] tipo de cada movimiento,
+// Por Pokémon (36 valores de 16 bits): [0] especie, [1-4] movimientos, [5-8] tipo de cada movimiento,
 // [9-12] potencia de cada movimiento, [13] objeto, [14-19] EV y [20-25] IV (PS,At,Df,Vel,AtE,DfE),
-// [26-31] estadísticas base (mismo orden), [32-33] personalidad (mitad baja, mitad alta).
-EWRAM_DATA u16 gDailyMaxTeamDump[PARTY_SIZE][34] = {0};
+// [26-31] estadísticas base (mismo orden), [32-33] personalidad (mitad baja, mitad alta), [34] habilidad, [35] nivel.
+EWRAM_DATA u16 gDailyMaxTeamDump[PARTY_SIZE][36] = {0};
 #endif
 
 static const u16 sLegendaries[] =
@@ -751,6 +751,8 @@ static void DumpTeam(struct Pokemon *party)
         d[31] = info->baseSpDefense;
         d[32] = personality & 0xFFFF;
         d[33] = personality >> 16;
+        d[34] = GetMonAbility(&party[i]);
+        d[35] = GetMonData(&party[i], MON_DATA_LEVEL);
     }
 }
 

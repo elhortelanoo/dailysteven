@@ -34,7 +34,7 @@ BATCH_MAX = 50
 MOVES_COUNT_GEN3 = 355
 SPECIES_SLOTS = 387
 PARTY = 6
-MON_WORDS = 34
+MON_WORDS = 36
 HOL_CHAR_MAY, HOL_CHAR_WALLY = 7, 9          # AURA, BLASCO (compañero)
 PORT = 2345
 XVFB_DISPLAY = ":79"
@@ -164,7 +164,7 @@ class Rom:
             f.write(rom_bytes)
         env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "QT_QPA_PLATFORM")}
         env.update(DISPLAY=virtual_display(), SDL_AUDIODRIVER="dummy")
-        proc = subprocess.Popen(["mgba", "-g", path], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen(["mgba", "-g", "-C", "fpsTarget=3000", "-C", "audioSync=0", "-C", "videoSync=0", "-s", "20", path], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             gdb = None
             for _ in range(80):
@@ -243,9 +243,9 @@ class Rom:
         if size and size != want:
             raise SystemExit(f"gDailyMaxBatch mide {size} y el test espera {want}: ¿cambió la estructura?")
         with self.running(self.injected(start, mode, wins=count, battle_batch=True)) as g:
-            for _ in range(120):
+            for _ in range(600):
                 g.cont()
-                time.sleep(0.5)
+                time.sleep(0.1)
                 g.interrupt()
                 if int.from_bytes(g.mem(base, 4), "little") == 1:
                     break
