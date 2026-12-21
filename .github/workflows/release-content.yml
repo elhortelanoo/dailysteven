@@ -37,7 +37,12 @@ env:
   LAUNCHER_REPO: unaisdev/hortelanos-daily
 
 jobs:
+  # Antes de nada: pruebas de equipos (banco dorado de equipos). Si fallan, no hay borrador.
+  pruebas:
+    uses: ./.github/workflows/tests.yml
+
   release:
+    needs: pruebas
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

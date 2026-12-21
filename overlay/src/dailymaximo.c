@@ -231,7 +231,7 @@ static void SetupVersusTagRun(void)
 #define DAILYMAX_BATCH_MAGIC  0xB7
 #define DAILYMAX_BATCH_SPECIES 387   // SPECIES_NONE + las 386 de 1.ª-3.ª gen
 
-extern u16 gDailyMaxTeamDump[PARTY_SIZE][34];
+extern u16 gDailyMaxTeamDump[PARTY_SIZE][36];
 
 struct DailyMaxBatch
 {
@@ -244,7 +244,7 @@ struct DailyMaxBatch
     u8 moveType[MOVES_COUNT_GEN3];      // tipo y potencia de cada movimiento tal como los ve la ROM
     u8 movePower[MOVES_COUNT_GEN3];
     u8 speciesTypes[DAILYMAX_BATCH_SPECIES][2];
-    u16 teams[DAILYMAX_BATCH_MAX][PARTY_SIZE][34];
+    u16 teams[DAILYMAX_BATCH_MAX][PARTY_SIZE][36];
 };
 
 EWRAM_DATA struct DailyMaxBatch gDailyMaxBatch = {0};
